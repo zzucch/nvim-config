@@ -55,3 +55,19 @@ vim.keymap.set("n", "<leader>fp", function()
   vim.fn.setreg('+', path)
   vim.notify("" .. path, vim.log.levels.INFO, { title = "copy path" })
 end, { silent = true, desc = "copy relative file path" })
+
+vim.keymap.set({ "n", "x" }, "<leader>fl", function()
+  local path = vim.fn.expand("%")
+  local cursor_line = vim.fn.line(".")
+  local anchor_line = vim.fn.mode() == "n" and cursor_line or vim.fn.line("v")
+  local first = math.min(cursor_line, anchor_line)
+  local last = math.max(cursor_line, anchor_line)
+
+  local location = ("%s:%d"):format(path, first)
+  if first ~= last then
+    location = ("%s-%d"):format(location, last)
+  end
+
+  vim.fn.setreg("+", location)
+  vim.notify(location, vim.log.levels.INFO, { title = "copy path with lines" })
+end, { silent = true, desc = "copy relative file path with lines" })

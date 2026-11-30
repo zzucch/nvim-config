@@ -45,29 +45,42 @@ local function author_highlight(author)
 	return "GitBlameAuthor" .. hash + 1
 end
 
-local function format_relative_date(timestamp)
-	local age = math.max(0, os.time() - timestamp)
-	if age < 24 * 60 * 60 then
-		return "today", "GitBlameToday"
-	end
-	if age < 7 * 24 * 60 * 60 then
-		return string.format("%dd", math.floor(age / (24 * 60 * 60))), "GitBlameRecent"
-	end
-	if age < 90 * 24 * 60 * 60 then
-		return string.format("%dw", math.floor(age / (7 * 24 * 60 * 60))), "DiagnosticWarn"
-	end
-	if age < 365 * 24 * 60 * 60 then
-		return string.format("%dmo", math.floor(age / (30 * 24 * 60 * 60))), "DiagnosticWarn"
-	end
+local function calendar_day(timestamp)
+      local date = os.date("*t", timestamp)
+      local year = date.year - 1
+      return 365 * year
+              + math.floor(year / 4)
+              - math.floor(year / 100)
+              + math.floor(year / 400)
+              + date.yday
+end
 
-	return string.format("%dy", math.floor(age / (365 * 24 * 60 * 60))), "DiagnosticError"
+local function format_relative_date(timestamp)
+      local days = math.max(0, calendar_day(os.time()) - calendar_day(timestamp))
+      if days == 0 then
+              return "today", "GitBlameToday"
+      end
+      if days == 1 then
+              return "yesterday", "GitBlameRecent"
+      end
+      if days < 7 then
+              return string.format("%dd", days), "GitBlameRecent"
+      end
+      if days < 90 then
+              return string.format("%dw", math.floor(days / 7)), "DiagnosticWarn"
+      end
+      if days < 365 then
+              return string.format("%dmo", math.floor(days / 30)), "DiagnosticWarn"
+      end
+
+      return string.format("%dy", math.floor(days / 365)), "DiagnosticError"
 end
 
 local function get_relative_date_highlight(date)
 	if date == "today" then
 		return "GitBlameToday"
 	end
-	if date:match("d$") then
+    if date == "yesterday" or date:match("d$") then
 		return "GitBlameRecent"
 	end
 	if date:match("w$") or date:match("mo$") then
