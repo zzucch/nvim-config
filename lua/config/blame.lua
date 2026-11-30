@@ -1,4 +1,3 @@
-local blame_group = vim.api.nvim_create_augroup("git_blame_sidebar", { clear = true })
 local blame_namespace = vim.api.nvim_create_namespace("git_blame_sidebar")
 local oil_commit_cache = {}
 local oil_pending_paths = {}
@@ -31,7 +30,6 @@ local author_colors = {
 
 vim.api.nvim_set_hl(0, "GitBlameToday", { fg = "#2dd4bf", bold = true })
 vim.api.nvim_set_hl(0, "GitBlameRecent", { fg = "#cba6f7", bold = true })
-vim.api.nvim_set_hl(0, "GitBlameUncommitted", { fg = "#6e6a86" })
 vim.api.nvim_set_hl(0, "GitBlameHash", { fg = "#6e6a86" })
 for index, color in ipairs(author_colors) do
 	vim.api.nvim_set_hl(0, "GitBlameAuthor" .. index, { fg = color })
@@ -90,16 +88,7 @@ local function get_relative_date_highlight(date)
 	return "DiagnosticError"
 end
 
-local function format_blame_entry(hash, author, date, date_highlight, summary)
-	if hash == "00000000" or author == "Not Committed Yet" then
-		return string.format("%s (uncommitted)", date or "today"),
-			{
-				date = date or "today",
-				date_highlight = date_highlight,
-				uncommitted = true,
-			}
-	end
-
+local function format_blame_entry(hash, author, date, summary)
 	local ticket, commit_name = (summary or ""):match("^%[([^%]]+)%]%s*(.*)$")
 	commit_name = commit_name or summary or ""
 	local short_author = (author or ""):match("^%S+") or ""
@@ -113,52 +102,9 @@ local function format_blame_entry(hash, author, date, date_highlight, summary)
 	return string.format("%s (%s)", prefix, table.concat(details, ", ")),
 		{
 			date = date or "",
-			date_highlight = date_highlight,
 			short_author = short_author,
 			hash = hash,
-			details_start = #prefix + 1,
 		}
-end
-
-local function get_git_blame(file, contents, fileformat)
-	local command = { "git", "-C", vim.fs.dirname(file), "blame", "--line-porcelain" }
-	if contents then
-		table.insert(command, "--contents")
-		table.insert(command, "-")
-	end
-	table.insert(command, "--")
-	table.insert(command, file)
-
-	local line_ending = fileformat == "dos" and "\r\n" or "\n"
-	local input = contents and table.concat(contents, line_ending) .. line_ending or nil
-	local output = vim.fn.systemlist(command, input)
-	if vim.v.shell_error ~= 0 then
-		return nil
-	end
-
-	local blame_lines = {}
-	local blame_metadata = {}
-	local author, date, date_highlight, hash, summary
-	for _, line in ipairs(output) do
-		local commit = line:match("^([0-9a-f^]+) %d+ %d+ %d+$")
-		if commit then
-			hash = commit:sub(1, 8)
-			author, date, date_highlight, summary = nil, nil, nil, nil
-		else
-			author = line:match("^author (.*)$") or author
-			summary = line:match("^summary (.*)$") or summary
-			local timestamp = line:match("^author%-time (%d+)$")
-			if timestamp then
-				date, date_highlight = format_relative_date(tonumber(timestamp))
-			elseif line:sub(1, 1) == "\t" then
-				local blame_line, metadata = format_blame_entry(hash, author, date, date_highlight, summary)
-				blame_lines[#blame_lines + 1] = blame_line
-				blame_metadata[#blame_metadata + 1] = metadata
-			end
-		end
-	end
-
-	return blame_lines, blame_metadata
 end
 
 local function get_oil_commit(path, on_ready)
@@ -166,28 +112,32 @@ local function get_oil_commit(path, on_ready)
 		return oil_commit_cache[path] or nil
 	end
 	if oil_pending_paths[path] then
+		oil_pending_paths[path][on_ready] = true
 		return nil
 	end
 
-	oil_pending_paths[path] = true
+	oil_pending_paths[path] = { [on_ready] = true }
 	vim.system(
 		{ "git", "-C", vim.fs.dirname(path), "log", "-1", "--format=%H%x1f%an%x1f%at%x1f%s", "--", path },
 		{ text = true },
 		function(result)
+			local callbacks = oil_pending_paths[path]
 			oil_pending_paths[path] = nil
 			local hash, author, timestamp, summary
 			if result.code == 0 then
 				hash, author, timestamp, summary = result.stdout:match("^(.-)\31(.-)\31(%d+)\31(.*)%s*$")
 			end
 			if hash then
-				local date, date_highlight = format_relative_date(tonumber(timestamp))
+				local date = format_relative_date(tonumber(timestamp))
 				local blame_line, metadata =
-					format_blame_entry(hash:sub(1, 8), author, date, date_highlight, vim.trim(summary))
+					format_blame_entry(hash:sub(1, 8), author, date, vim.trim(summary))
 				oil_commit_cache[path] = { blame_line, metadata }
 			else
 				oil_commit_cache[path] = false
 			end
-			vim.schedule(on_ready)
+			for callback in pairs(callbacks) do
+				vim.schedule(callback)
+			end
 		end
 	)
 
@@ -221,130 +171,51 @@ local function get_oil_blame(bufnr, on_ready)
 	return blame_lines, blame_metadata
 end
 
-local function toggle_git_blame()
-	local source_win = vim.api.nvim_get_current_win()
-	local source_buf = vim.api.nvim_win_get_buf(source_win)
-	if vim.bo[source_buf].filetype == "gitblamesidebar" then
-		vim.api.nvim_win_close(source_win, false)
-		return
-	end
-
-	for _, win in ipairs(vim.api.nvim_list_wins()) do
-		if vim.w[win].git_blame_source_win == source_win then
-			vim.api.nvim_win_close(win, false)
-			return
-		end
-	end
-
-	if vim.bo[source_buf].filetype ~= "oil" then
-		local file = vim.api.nvim_buf_get_name(source_buf)
-		local contents
-		if vim.bo[source_buf].modified then
-			contents = vim.api.nvim_buf_get_lines(source_buf, 0, -1, false)
-		end
-		if file == "" or not get_git_blame(file, contents, vim.bo[source_buf].fileformat) then
-			return
-		end
-	end
-
-	local blame_lines = { "" }
-	vim.cmd("leftabove vertical new")
-	local blame_win = vim.api.nvim_get_current_win()
-	local blame_buf = vim.api.nvim_get_current_buf()
+local function open_oil_blame(source_win, source_buf)
+	local blame_buf = vim.api.nvim_create_buf(false, true)
 	vim.bo[blame_buf].buftype = "nofile"
 	vim.bo[blame_buf].bufhidden = "wipe"
 	vim.bo[blame_buf].swapfile = false
 	vim.api.nvim_buf_set_name(blame_buf, "git://blame/sidebar/" .. blame_buf)
 	vim.bo[blame_buf].filetype = "gitblamesidebar"
+	local blame_win = vim.api.nvim_open_win(blame_buf, false, { split = "left", win = -1, width = 32 })
+	local blame_group = vim.api.nvim_create_augroup("git_blame_sidebar_" .. blame_win, { clear = true })
 	vim.wo[blame_win].number = false
 	vim.wo[blame_win].relativenumber = false
 	vim.wo[blame_win].signcolumn = "no"
 	vim.wo[blame_win].foldcolumn = "0"
 	vim.wo[blame_win].wrap = false
 	vim.wo[blame_win].winfixwidth = true
-	vim.w[blame_win].git_blame_source_win = source_win
-	vim.cmd("vertical resize 32")
-
-	local blame_line_rows = {}
-	local schedule_refresh
-	local function clear_blame()
-		vim.bo[blame_buf].modifiable = true
-		vim.api.nvim_buf_set_lines(blame_buf, 0, -1, false, { "" })
-		vim.api.nvim_buf_clear_namespace(blame_buf, blame_namespace, 0, -1)
-		vim.bo[blame_buf].modifiable = false
-		blame_lines = { "" }
-		blame_line_rows = {}
-		return true
+	local oil_float_config
+	local function update_layout()
+		local config = vim.api.nvim_win_get_config(source_win)
+		if config.relative == "editor" and config.width > 4 then
+			oil_float_config = config
+			local width = math.min(32, math.floor(config.width / 2))
+			local border = config.border and config.border ~= "none" and 2 or 0
+			vim.api.nvim_win_set_config(source_win, vim.tbl_extend("force", config, {
+				col = config.col + width + border,
+				width = config.width - width - border,
+			}))
+			vim.api.nvim_win_set_config(blame_win, {
+				relative = "editor",
+				row = config.row,
+				col = config.col,
+				width = width,
+				height = config.height,
+				border = config.border or "none",
+				zindex = config.zindex,
+			})
+		end
 	end
 
+	local schedule_refresh
 	local function render_blame()
-		if
-			not vim.api.nvim_win_is_valid(source_win)
-			or not vim.api.nvim_buf_is_valid(source_buf)
-			or not vim.api.nvim_buf_is_valid(blame_buf)
-		then
-			return false
+		if not vim.api.nvim_win_is_valid(source_win) or not vim.api.nvim_buf_is_valid(source_buf) then
+			return
 		end
-
-		local is_oil = vim.bo[source_buf].filetype == "oil"
-		local lines, blame_metadata
-		if is_oil then
-			lines, blame_metadata = get_oil_blame(source_buf, function()
-				if schedule_refresh then
-					schedule_refresh()
-				end
-			end)
-		else
-			local file = vim.api.nvim_buf_get_name(source_buf)
-			if file == "" then
-				return clear_blame()
-			end
-			local contents
-			if vim.bo[source_buf].modified then
-				contents = vim.api.nvim_buf_get_lines(source_buf, 0, -1, false)
-			end
-			lines, blame_metadata = get_git_blame(file, contents, vim.bo[source_buf].fileformat)
-		end
-		if not lines then
-			return clear_blame()
-		end
-
-		local display_lines = {}
-		-- Keep highlight targets separate from display lines.  Wrapped source lines
-		-- add empty rows to the sidebar; they must never shift a later blame row's
-		-- metadata.
-		local display_highlights = {}
-		blame_line_rows = {}
-		if is_oil then
-			display_lines = lines
-			for source_line = 1, #lines do
-				blame_line_rows[source_line] = source_line
-				if blame_metadata[source_line] then
-					display_highlights[#display_highlights + 1] = {
-						row = source_line - 1,
-						metadata = blame_metadata[source_line],
-					}
-				end
-			end
-		else
-			for source_line, blame_line in ipairs(lines) do
-				local sidebar_row = #display_lines
-				blame_line_rows[source_line] = sidebar_row + 1
-				display_lines[#display_lines + 1] = blame_line
-				display_highlights[#display_highlights + 1] = {
-					row = sidebar_row,
-					metadata = blame_metadata[source_line],
-				}
-
-				local height = vim.api.nvim_win_text_height(source_win, {
-					start_row = source_line - 1,
-					end_row = source_line - 1,
-				}).all
-				for _ = 2, height do
-					display_lines[#display_lines + 1] = ""
-				end
-			end
-		end
+		local display_lines, blame_metadata = get_oil_blame(source_buf, schedule_refresh)
+		display_lines, blame_metadata = display_lines or { "" }, blame_metadata or {}
 
 		vim.bo[blame_buf].modifiable = true
 		vim.api.nvim_buf_set_lines(blame_buf, 0, -1, false, display_lines)
@@ -362,31 +233,21 @@ local function toggle_git_blame()
 				priority = 300,
 			})
 		end
-		for _, target in ipairs(display_highlights) do
-			local line = target.row
-			local blame_line = display_lines[line + 1]
-			local metadata = target.metadata
-			if blame_line ~= "" and metadata then
-				local date = metadata.date or blame_line:match("^(%S+)") or ""
-				highlight(line, get_relative_date_highlight(date), 0, #date)
-				if metadata.uncommitted then
-					highlight(line, "GitBlameUncommitted", #date + 1, #blame_line)
-				else
-					local author_start = #date + 1
-					local author_group = author_highlight(metadata.short_author)
-					highlight(line, author_group, author_start, author_start + #metadata.short_author)
-					local details_start = blame_line:find(" %(") or #blame_line
-					highlight(line, "Comment", details_start, #blame_line)
-					local hash_start = metadata.hash and blame_line:find(metadata.hash, details_start + 1, true)
-					if hash_start then
-						highlight(line, "GitBlameHash", hash_start - 1, hash_start - 1 + #metadata.hash)
-					end
-				end
+		for source_line, metadata in pairs(blame_metadata) do
+			local row = source_line - 1
+			local blame_line = display_lines[source_line]
+			local date = metadata.date
+			highlight(row, get_relative_date_highlight(date), 0, #date)
+			local author_start = #date + 1
+			highlight(row, author_highlight(metadata.short_author), author_start, author_start + #metadata.short_author)
+			local details_start = blame_line:find(" %(") or #blame_line
+			highlight(row, "Comment", details_start, #blame_line)
+			local hash_start = metadata.hash and blame_line:find(metadata.hash, details_start + 1, true)
+			if hash_start then
+				highlight(row, "GitBlameHash", hash_start - 1, hash_start - 1 + #metadata.hash)
 			end
 		end
 		vim.bo[blame_buf].modifiable = false
-		blame_lines = display_lines
-		return true
 	end
 
 	local function sync_blame_window()
@@ -400,19 +261,11 @@ local function toggle_git_blame()
 
 		local view = vim.api.nvim_win_call(source_win, vim.fn.winsaveview)
 		local cursor = vim.api.nvim_win_get_cursor(source_win)
-		local blame_cursor_line = blame_line_rows[cursor[1]] or #blame_lines
-		local blame_topline = blame_line_rows[view.topline] or blame_cursor_line
+		local blame_cursor_line = math.min(cursor[1], vim.api.nvim_buf_line_count(blame_buf))
 		vim.api.nvim_win_call(blame_win, function()
 			vim.api.nvim_win_set_cursor(blame_win, { blame_cursor_line, 0 })
-			vim.fn.winrestview({ topline = blame_topline, lnum = blame_cursor_line })
+			vim.fn.winrestview({ topline = view.topline, lnum = blame_cursor_line })
 		end)
-	end
-
-	if not render_blame() then
-		if vim.api.nvim_win_is_valid(blame_win) then
-			vim.api.nvim_win_close(blame_win, false)
-		end
-		return
 	end
 
 	local refresh_id = 0
@@ -420,7 +273,8 @@ local function toggle_git_blame()
 		refresh_id = refresh_id + 1
 		local current_refresh_id = refresh_id
 		vim.defer_fn(function()
-			if current_refresh_id == refresh_id and vim.api.nvim_win_is_valid(blame_win) and render_blame() then
+			if current_refresh_id == refresh_id and vim.api.nvim_win_is_valid(blame_win) then
+				render_blame()
 				sync_blame_window()
 			end
 		end, 100)
@@ -430,53 +284,214 @@ local function toggle_git_blame()
 		group = blame_group,
 		callback = function()
 			if vim.api.nvim_get_current_win() == source_win then
-				if vim.bo[source_buf].filetype == "oil" then
-					schedule_refresh()
-				else
-					sync_blame_window()
-				end
-			end
-		end,
-	})
-	vim.api.nvim_create_autocmd("BufEnter", {
-		group = blame_group,
-		callback = function()
-			local current_win = vim.api.nvim_get_current_win()
-			local current_buf = vim.api.nvim_get_current_buf()
-			if current_win == blame_win or vim.bo[current_buf].filetype == "gitblamesidebar" then
-				return
-			end
-
-			source_win = current_win
-			source_buf = current_buf
-			if render_blame() then
 				sync_blame_window()
 			end
 		end,
 	})
-	vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, {
+	vim.api.nvim_create_autocmd("User", {
 		group = blame_group,
+		pattern = "OilEnter",
 		callback = function(args)
-			if args.buf == source_buf then
+			if args.data and args.data.buf == source_buf then
 				schedule_refresh()
 			end
 		end,
 	})
-	vim.api.nvim_create_autocmd("WinResized", {
+	vim.api.nvim_create_autocmd("WinClosed", {
 		group = blame_group,
+		pattern = tostring(blame_win),
+		once = true,
 		callback = function()
-			if vim.api.nvim_win_is_valid(source_win) then
-				schedule_refresh()
+			if oil_float_config and vim.api.nvim_win_is_valid(source_win) then
+				vim.api.nvim_win_set_config(source_win, oil_float_config)
 			end
+			vim.api.nvim_del_augroup_by_id(blame_group)
 		end,
 	})
-	if vim.api.nvim_win_is_valid(source_win) then
-		vim.api.nvim_set_current_win(source_win)
-	end
+	update_layout()
+	render_blame()
 	sync_blame_window()
+	return blame_win, function(buf)
+		source_buf = buf
+		schedule_refresh()
+	end
 end
 
-vim.keymap.set("n", "<Space>b", toggle_git_blame, {
-	silent = true,
-	desc = "toggle git blame",
+local blame_views = {}
+local opening
+
+local function configure_file_pane(pane, source_buf)
+	local width = math.max(1, math.min(36, math.floor(vim.o.columns / 3)))
+	vim.api.nvim_win_set_width(pane, math.min(width, vim.api.nvim_win_get_width(pane)))
+	local pane_buf = vim.api.nvim_win_get_buf(pane)
+
+	vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "CursorMoved" }, {
+		buffer = pane_buf,
+		callback = vim.schedule_wrap(function()
+			if vim.api.nvim_get_current_win() ~= pane then
+				return
+			end
+			local entry = require("gitsigns.cache").cache[source_buf]
+			local row = vim.api.nvim_win_get_cursor(pane)[1]
+			local info = entry and entry.blame and entry.blame.entries[row]
+			if not info then
+				return
+			end
+			local commit = info.commit
+			local popup_width = math.max(1, math.min(vim.fn.strdisplaywidth(commit.sha), vim.o.columns - 2))
+			local _, popup = vim.lsp.util.open_floating_preview({
+				commit.summary or "",
+				"",
+				commit.author .. "  " .. os.date("%Y-%m-%d", commit.author_time),
+				commit.sha,
+			}, nil, {
+				border = "rounded",
+				close_events = { "CursorMoved", "BufLeave", "WinLeave" },
+				focusable = false,
+				max_width = popup_width,
+				wrap_at = popup_width,
+			})
+			vim.api.nvim_win_set_width(popup, popup_width)
+			local height = vim.api.nvim_win_text_height(popup, {}).all
+			vim.api.nvim_win_set_height(popup, math.min(height, vim.api.nvim_win_get_height(popup)))
+		end),
+	})
+end
+
+local function close_pane(view)
+	local pane = view.pane
+	view.pane, view.update_oil = nil, nil
+	if not pane or not vim.api.nvim_win_is_valid(pane) then
+		return
+	end
+	if vim.api.nvim_get_current_win() == pane and vim.api.nvim_win_is_valid(view.source_win) then
+		vim.api.nvim_set_current_win(view.source_win)
+	end
+	vim.api.nvim_win_close(pane, false)
+end
+
+local function update_blame_view()
+	local tab = vim.api.nvim_get_current_tabpage()
+	local view = blame_views[tab]
+	if not view or opening then
+		return
+	end
+	local win = vim.api.nvim_get_current_win()
+	local buf = vim.api.nvim_win_get_buf(win)
+	local filetype = vim.bo[buf].filetype
+	local is_oil = filetype == "oil"
+	if filetype == "gitsigns-blame" or filetype == "gitblamesidebar" then
+		return
+	end
+	if not is_oil and vim.api.nvim_win_get_config(win).relative ~= "" then
+		return
+	end
+	if view.pane and vim.api.nvim_win_is_valid(view.pane) and view.source_win == win then
+		if view.source_buf == buf then
+			return
+		end
+		if is_oil and view.update_oil then
+			view.source_buf = buf
+			view.update_oil(buf)
+			return
+		end
+	end
+
+	close_pane(view)
+	view.source_win, view.source_buf = win, buf
+	if is_oil then
+		view.pane, view.update_oil = open_oil_blame(win, buf)
+		return
+	end
+
+	local gitsigns = require("gitsigns")
+	if gitsigns.get_hunks() == nil then
+		return
+	end
+
+	local request = {}
+	opening = request
+	gitsigns.blame(nil, function(err)
+		opening = nil
+		local pane = request.pane
+		local active_win = vim.api.nvim_get_current_win()
+		local source_unchanged = blame_views[tab] == view
+			and request.parent_win == win
+			and request.parent_buf == buf
+			and vim.api.nvim_win_is_valid(win)
+			and vim.api.nvim_win_get_buf(win) == buf
+			and (active_win == pane or active_win == win)
+			and pane
+			and vim.api.nvim_win_is_valid(pane)
+			and vim.api.nvim_win_get_tabpage(pane) == tab
+		if source_unchanged and not err then
+			view.pane = pane
+			configure_file_pane(pane, buf)
+			vim.api.nvim_set_current_win(win)
+			return
+		end
+		if pane and vim.api.nvim_win_is_valid(pane) then
+			vim.api.nvim_win_close(pane, false)
+		end
+		if err then
+			vim.notify(err, vim.log.levels.ERROR)
+		elseif active_win ~= win or blame_views[tab] ~= view or vim.api.nvim_win_get_buf(win) ~= buf then
+			vim.schedule(update_blame_view)
+		end
+	end)
+end
+
+local view_group = vim.api.nvim_create_augroup("git_blame_view", { clear = true })
+vim.api.nvim_create_autocmd("WinLeave", {
+	group = view_group,
+	callback = function()
+		if opening then
+			opening.parent_win = vim.api.nvim_get_current_win()
+			opening.parent_buf = vim.api.nvim_get_current_buf()
+		end
+	end,
 })
+vim.api.nvim_create_autocmd("FileType", {
+	group = view_group,
+	pattern = "gitsigns-blame",
+	callback = function(args)
+		if opening and vim.api.nvim_get_current_buf() == args.buf then
+			opening.pane = vim.api.nvim_get_current_win()
+		end
+	end,
+})
+vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TabEnter" }, {
+	group = view_group,
+	callback = vim.schedule_wrap(update_blame_view),
+})
+vim.api.nvim_create_autocmd("User", {
+	group = view_group,
+	pattern = "GitSignsUpdate",
+	callback = function(args)
+		if args.data and args.data.buffer == vim.api.nvim_get_current_buf() then
+			vim.schedule(update_blame_view)
+		end
+	end,
+})
+vim.api.nvim_create_autocmd("TabClosed", {
+	group = view_group,
+	callback = function()
+		for tab in pairs(blame_views) do
+			if not vim.api.nvim_tabpage_is_valid(tab) then
+				blame_views[tab] = nil
+			end
+		end
+	end,
+})
+
+vim.keymap.set("n", "<leader>b", function()
+	local tab = vim.api.nvim_get_current_tabpage()
+	local view = blame_views[tab]
+	if view then
+		blame_views[tab] = nil
+		close_pane(view)
+	else
+		blame_views[tab] = {}
+		update_blame_view()
+	end
+end, { silent = true, desc = "Toggle Git blame sidebar" })

@@ -24,7 +24,7 @@ vim.keymap.set("v", "<leader>p", [["_dP]])
 vim.keymap.set("v", "<leader>d", [["_d]])
 
 vim.keymap.set("n", "<leader>x", "<cmd>!chmod +x %<CR>", { silent = true })
-vim.keymap.set("n", "<leader>s", [[:%s/\<<C-r><C-w>\>/<C-r><C-w>/gI<Left><Left><Left>]])
+vim.keymap.set("n", "<leader>cw", [[:%s/\<<C-r><C-w>\>/<C-r><C-w>/gI<Left><Left><Left>]], { desc = "Replace word under cursor" })
 vim.keymap.set("n", "<leader>ee", "oif err != nil {<CR>}<Esc>Oreturn err<Esc>")
 
 vim.keymap.set({ "n", "v" }, "<leader>f", vim.lsp.buf.format)
@@ -39,8 +39,20 @@ vim.keymap.set("n", "<leader>rf", vim.lsp.buf.references, {})
 vim.keymap.set("n", "<leader>rn", vim.lsp.buf.rename, {})
 
 vim.keymap.set("n", "<leader>vd", vim.diagnostic.open_float, {})
-vim.keymap.set("n", "<leader>j", vim.diagnostic.goto_next, {})
-vim.keymap.set("n", "<leader>k", vim.diagnostic.goto_prev, {})
+local navigation = require("config.change-navigation")
+for _, binding in ipairs({
+	{ "j", 1, false, "Next unstaged hunk" },
+	{ "k", -1, false, "Previous unstaged hunk" },
+	{ "J", 1, true, "Next hunk or diagnostic" },
+	{ "K", -1, true, "Previous hunk or diagnostic" },
+}) do
+	local key, direction, all, desc = unpack(binding)
+	vim.keymap.set({ "n", "x" }, "<leader>" .. key, function()
+		navigation.jump(direction, all)
+	end, { desc = desc })
+	local motion = ("V<Cmd>lua require('config.change-navigation').jump(%d, %s)<CR>"):format(direction, tostring(all))
+	vim.keymap.set("o", "<leader>" .. key, motion, { desc = desc })
+end
 
 vim.api.nvim_create_user_command("Fmt", function(opts)
 	if opts.range == 0 then

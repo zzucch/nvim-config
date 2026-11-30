@@ -23,6 +23,9 @@ vim.pack.add({
 	"https://github.com/nvim-lualine/lualine.nvim",
 	"https://github.com/lukas-reineke/indent-blankline.nvim",
 	"https://github.com/folke/trouble.nvim",
+	"https://github.com/lewis6991/gitsigns.nvim",
+	{ src = "https://github.com/craftzdog/mini.diff", version = "feat/grouping" },
+	"https://github.com/esmuellert/codediff.nvim",
 	{ src = "https://github.com/ThePrimeagen/harpoon", version = "harpoon2" },
 	"https://github.com/stevearc/oil.nvim",
 	"https://github.com/mfussenegger/nvim-dap",
@@ -48,6 +51,9 @@ require("plugins.lint")
 require("plugins.lualine")
 require("plugins.indent-blankline")
 require("plugins.trouble")
+require("plugins.gitsigns")
+require("plugins.mini-diff")
+require("plugins.codediff")
 require("plugins.harpoon")
 require("plugins.oil")
 require("plugins.cover")

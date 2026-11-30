@@ -1,8 +1,23 @@
 local p = require("palette")
+local git_add = "#3fb950"
+local git_delete = "#f85149"
 
 require("rose-pine").setup({
     variant = "main",
     disable_background = true,
+    groups = {
+        git_add = git_add,
+        git_delete = git_delete,
+        git_change = "#d29922",
+        git_text = git_delete,
+    },
+    highlight_groups = {
+        DiffTextAdd = { bg = git_add, blend = 40 },
+        GitSignsAddInline = { link = "DiffTextAdd" },
+        GitSignsDeleteInline = { link = "DiffText" },
+        GitSignsChangeInline = { link = "DiffTextAdd" },
+        MiniDiffOverChangeBuf = { link = "DiffTextAdd" },
+    },
     palette = {
         main = {
             base           = p.bg,
