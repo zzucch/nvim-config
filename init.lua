@@ -36,6 +36,7 @@ vim.pack.add({
 
 require("config.keymaps")
 require("config.ew")
+require("config.blame")
 require("config.options")
 
 require("plugins.colorscheme")
