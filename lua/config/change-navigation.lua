@@ -93,8 +93,9 @@ function M.jump(direction, all)
 	local forward = direction > 0
 	local get_diagnostic = all and (forward and vim.diagnostic.get_next or vim.diagnostic.get_prev)
 	local buf, ranges, wrap_hunks, in_codediff
+	local count = vim.v.count1
 
-	for _ = 1, vim.v.count1 do
+	for step = 1, count do
 		local current_buf = vim.api.nvim_get_current_buf()
 		if current_buf ~= buf then
 			buf = current_buf
@@ -111,6 +112,9 @@ function M.jump(direction, all)
 
 		if diagnostic and (not hunk or direction * (diagnostic.lnum + 1 - hunk) <= 0) then
 			vim.diagnostic.jump({ diagnostic = diagnostic })
+			if step == count and vim.api.nvim_get_mode().mode == "n" then
+				vim.diagnostic.open_float({ scope = "cursor", focus = false })
+			end
 		elseif in_codediff then
 			local codediff = require("codediff")
 			local move = forward and codediff.next_hunk or codediff.prev_hunk
