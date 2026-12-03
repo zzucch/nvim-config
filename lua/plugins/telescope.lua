@@ -56,10 +56,6 @@ local function hunk_previewer(conf)
 end
 
 local function show_unstaged_changes(root, entries)
-	if #entries == 0 then
-		vim.notify("No unstaged changes in files you can open", vim.log.levels.INFO)
-		return
-	end
 	local conf = require("telescope.config").values
 	local opts = {
 		cwd = root,
@@ -78,7 +74,7 @@ local function show_unstaged_changes(root, entries)
 	}):find()
 end
 
-local function unstaged_changes()
+local function collect_unstaged_changes(callback)
 	local dir = vim.fn.getcwd()
 	if vim.bo.filetype == "oil" then
 		dir = require("oil").get_current_dir() or dir
@@ -88,6 +84,7 @@ local function unstaged_changes()
 	local root = vim.fs.root(dir, ".git")
 	if not root then
 		vim.notify("Not in a Git working tree", vim.log.levels.INFO)
+		callback()
 		return
 	end
 
@@ -98,6 +95,7 @@ local function unstaged_changes()
 	}, { cwd = root }, vim.schedule_wrap(function(result)
 		if result.code ~= 0 then
 			vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
+			callback()
 			return
 		end
 
@@ -146,6 +144,7 @@ local function unstaged_changes()
 			vim.schedule_wrap(function(untracked)
 				if untracked.code ~= 0 then
 					vim.notify(vim.trim(untracked.stderr), vim.log.levels.ERROR)
+					callback()
 					return
 				end
 				for path in untracked.stdout:gmatch("[^%z]+") do
@@ -156,14 +155,78 @@ local function unstaged_changes()
 						text = "[Untracked]",
 					}
 				end
-				show_unstaged_changes(root, entries)
+				if #entries == 0 then
+					vim.notify("No unstaged changes in files you can open", vim.log.levels.INFO)
+					callback()
+					return
+				end
+				table.sort(entries, function(a, b)
+					if a.filename == b.filename then
+						return a.lnum < b.lnum
+					end
+					return a.filename < b.filename
+				end)
+				callback(root, entries)
 			end)
 		)
 	end))
 end
 
+local function find_unstaged_changes()
+	collect_unstaged_changes(function(root, entries)
+		if entries then
+			show_unstaged_changes(root, entries)
+		end
+	end)
+end
+
+local pending_jump
+
+local function jump_to_unstaged_change()
+	local win = vim.api.nvim_get_current_win()
+	local buf = vim.api.nvim_get_current_buf()
+	if pending_jump and pending_jump.win == win and pending_jump.buf == buf then
+		pending_jump.count = pending_jump.count + vim.v.count1
+		return
+	end
+
+	local jump = { win = win, buf = buf, count = vim.v.count1 }
+	pending_jump = jump
+	collect_unstaged_changes(function(_, entries)
+		if pending_jump ~= jump then
+			return
+		end
+		pending_jump = nil
+		if not entries or vim.api.nvim_get_current_win() ~= win or vim.api.nvim_get_current_buf() ~= buf then
+			return
+		end
+
+		local filename = vim.api.nvim_buf_get_name(buf)
+		local row = vim.api.nvim_win_get_cursor(win)[1]
+		local line_count = vim.api.nvim_buf_line_count(buf)
+		local next_index = 1
+		for index, entry in ipairs(entries) do
+			local later_in_file = entry.filename == filename and math.min(entry.lnum, line_count) > row
+			if entry.filename > filename or later_in_file then
+				next_index = index
+				break
+			end
+		end
+
+		local entry = entries[(next_index + jump.count - 2) % #entries + 1]
+		vim.cmd("normal! m'")
+		if entry.filename ~= filename then
+			vim.cmd.buffer(vim.fn.bufadd(entry.filename))
+		end
+		local target_row = math.min(entry.lnum, vim.api.nvim_buf_line_count(0))
+		vim.api.nvim_win_set_cursor(win, { target_row, entry.col - 1 })
+		vim.cmd("normal! zv")
+	end)
+end
+
 vim.keymap.set("n", "<C-p>", builtin.find_files, {})
-vim.keymap.set("n", "<C-h>", unstaged_changes, { desc = "Find unstaged Git changes" })
+vim.keymap.set("n", "<C-g>", find_unstaged_changes, { desc = "Find unstaged Git changes" })
+vim.keymap.set("n", "<C-h>", jump_to_unstaged_change, { desc = "Jump to next unstaged Git change" })
 vim.keymap.set("n", "<leader><leader>", builtin.git_files, {})
 vim.keymap.set("n", "<C-f>", builtin.live_grep, {})
 vim.keymap.set("n", "<C-S-f>", function()

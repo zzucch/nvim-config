@@ -1,6 +1,7 @@
 local gitsigns = require("gitsigns")
 
 gitsigns.setup({
+	attach_to_untracked = true,
 	blame_formatter = function(_, info, context)
 		return {
 			{ info.abbrev_sha, context.hash_hl_group },
@@ -54,6 +55,45 @@ vim.keymap.set("n", "<leader>S", function()
 	end
 end, { silent = true, desc = "Toggle stage buffer" })
 
+local pending_stages = {}
+
 vim.keymap.set("n", "<leader>s", function()
-	gitsigns.stage_hunk()
-end, { silent = true, desc = "Toggle stage hunk" })
+	local file = vim.api.nvim_buf_get_name(0)
+	if vim.bo.buftype ~= "" or file == "" or not vim.fs.root(file, ".git") then
+		gitsigns.stage_hunk()
+		return
+	end
+	if pending_stages[file] then
+		return
+	end
+
+	local cwd = vim.fs.dirname(file)
+	local path = vim.fs.basename(file)
+	local status = vim.system({
+		"git", "--no-optional-locks", "--literal-pathspecs", "status",
+		"--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", path,
+	}, { cwd = cwd }):wait()
+	if status.code ~= 0 then
+		vim.notify(vim.trim(status.stderr), vim.log.levels.ERROR)
+		return
+	end
+
+	local xy = status.stdout:sub(1, 2)
+	local command
+	if xy == "A " then
+		command = { "git", "--literal-pathspecs", "reset", "-q", "--", path }
+	elseif xy == "??" or xy == " A" or xy == "AM" then
+		command = { "git", "--literal-pathspecs", "add", "--", path }
+	else
+		gitsigns.stage_hunk()
+		return
+	end
+
+	pending_stages[file] = true
+	vim.system(command, { cwd = cwd }, vim.schedule_wrap(function(result)
+		pending_stages[file] = nil
+		if result.code ~= 0 then
+			vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
+		end
+	end))
+end, { silent = true, desc = "Toggle stage hunk or new file" })
