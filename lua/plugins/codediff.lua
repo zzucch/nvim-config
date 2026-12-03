@@ -18,6 +18,6 @@ require("codediff").setup({
 	},
 })
 
-vim.keymap.set("n", "<leader>gv", "<cmd>CodeDiff<cr>", { silent = true, desc = "Toggle CodeDiff" })
-vim.keymap.set("n", "<leader>gh", "<cmd>CodeDiff history %<cr>", { silent = true, desc = "File history (current file)" })
-vim.keymap.set("n", "<leader>gH", "<cmd>CodeDiff history<cr>", { silent = true, desc = "File history (repo)" })
+vim.keymap.set("n", "<leader>cv", "<cmd>CodeDiff<cr>", { silent = true, desc = "Toggle CodeDiff" })
+vim.keymap.set("n", "<leader>ch", "<cmd>CodeDiff history %<cr>", { silent = true, desc = "File history (current file)" })
+vim.keymap.set("n", "<leader>cH", "<cmd>CodeDiff history<cr>", { silent = true, desc = "File history (repo)" })

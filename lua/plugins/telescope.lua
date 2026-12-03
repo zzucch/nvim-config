@@ -3,7 +3,7 @@ local hunk_highlight_ns = vim.api.nvim_create_namespace("telescope_unstaged_hunk
 
 local function hunk_previewer(conf)
 	return require("telescope.previewers").new_buffer_previewer({
-		title = "Hunk preview",
+		title = "File preview",
 		get_buffer_by_name = function(_, entry)
 			return entry.filename
 		end,
@@ -16,10 +16,13 @@ local function hunk_previewer(conf)
 					return
 				end
 				local hunk = self.state.hunk
+				vim.api.nvim_buf_clear_namespace(buf, hunk_highlight_ns, 0, -1)
+				if hunk.line_count == nil then
+					return
+				end
 				local line_count = vim.api.nvim_buf_line_count(buf)
 				local first = math.min(hunk.lnum, line_count)
 				local last = math.min(first + math.max(1, hunk.line_count) - 1, line_count)
-				vim.api.nvim_buf_clear_namespace(buf, hunk_highlight_ns, 0, -1)
 				vim.api.nvim_buf_set_extmark(buf, hunk_highlight_ns, first - 1, 0, {
 					end_row = last,
 					end_col = 0,
@@ -52,7 +55,30 @@ local function hunk_previewer(conf)
 	})
 end
 
-local function unstaged_hunks()
+local function show_unstaged_changes(root, entries)
+	if #entries == 0 then
+		vim.notify("No unstaged changes in files you can open", vim.log.levels.INFO)
+		return
+	end
+	local conf = require("telescope.config").values
+	local opts = {
+		cwd = root,
+		path_display = function(_, path)
+			return vim.fn.strtrans(vim.fs.relpath(root, path) or path)
+		end,
+	}
+	require("telescope.pickers").new(opts, {
+		prompt_title = "Unstaged changes",
+		finder = require("telescope.finders").new_table({
+			results = entries,
+			entry_maker = require("telescope.make_entry").gen_from_quickfix(opts),
+		}),
+		previewer = hunk_previewer(conf),
+		sorter = conf.generic_sorter(opts),
+	}):find()
+end
+
+local function unstaged_changes()
 	local dir = vim.fn.getcwd()
 	if vim.bo.filetype == "oil" then
 		dir = require("oil").get_current_dir() or dir
@@ -79,12 +105,14 @@ local function unstaged_hunks()
 		local raw, patch = result.stdout:match("^(.-)%z%z(.*)$")
 		if raw then
 			local records = vim.split(raw, "\0", { plain = true })
+			local files_with_hunks = {}
 			local file, entry, has_added = 0, nil, false
 			for line in patch:gmatch("[^\n]+") do
 				local row, count = line:match("^@@ %-%d+,?%d* %+(%d+)(,?%d*) @@")
 				if vim.startswith(line, "diff --git ") then
 					file, entry = file + 1, nil
 				elseif row then
+					files_with_hunks[file] = true
 					entry = {
 						filename = vim.fs.joinpath(root, records[file * 2]),
 						lnum = math.max(1, tonumber(row)),
@@ -100,33 +128,42 @@ local function unstaged_hunks()
 					entry.text = vim.fn.strtrans(line)
 				end
 			end
+			for path_index = 2, #records, 2 do
+				if not files_with_hunks[path_index / 2] then
+					entries[#entries + 1] = {
+						filename = vim.fs.joinpath(root, records[path_index]),
+						lnum = 1,
+						col = 1,
+						text = "[Modified]",
+					}
+				end
+			end
 		end
 
-		if #entries == 0 then
-			vim.notify("No unstaged hunks in files you can open", vim.log.levels.INFO)
-			return
-		end
-		local conf = require("telescope.config").values
-		local opts = {
-			cwd = root,
-			path_display = function(_, path)
-				return vim.fn.strtrans(vim.fs.relpath(root, path) or path)
-			end,
-		}
-		require("telescope.pickers").new(opts, {
-			prompt_title = "Unstaged hunks",
-			finder = require("telescope.finders").new_table({
-				results = entries,
-				entry_maker = require("telescope.make_entry").gen_from_quickfix(opts),
-			}),
-			previewer = hunk_previewer(conf),
-			sorter = conf.generic_sorter(opts),
-		}):find()
+		vim.system(
+			{ "git", "ls-files", "--others", "--exclude-standard", "-z" },
+			{ cwd = root },
+			vim.schedule_wrap(function(untracked)
+				if untracked.code ~= 0 then
+					vim.notify(vim.trim(untracked.stderr), vim.log.levels.ERROR)
+					return
+				end
+				for path in untracked.stdout:gmatch("[^%z]+") do
+					entries[#entries + 1] = {
+						filename = vim.fs.joinpath(root, path),
+						lnum = 1,
+						col = 1,
+						text = "[Untracked]",
+					}
+				end
+				show_unstaged_changes(root, entries)
+			end)
+		)
 	end))
 end
 
 vim.keymap.set("n", "<C-p>", builtin.find_files, {})
-vim.keymap.set("n", "<C-h>", unstaged_hunks, { desc = "Find unstaged Git hunks" })
+vim.keymap.set("n", "<C-h>", unstaged_changes, { desc = "Find unstaged Git changes" })
 vim.keymap.set("n", "<leader><leader>", builtin.git_files, {})
 vim.keymap.set("n", "<C-f>", builtin.live_grep, {})
 vim.keymap.set("n", "<C-S-f>", function()
