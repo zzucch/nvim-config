@@ -216,7 +216,9 @@ local function jump_to_unstaged_change()
 		local entry = entries[(next_index + jump.count - 2) % #entries + 1]
 		vim.cmd("normal! m'")
 		if entry.filename ~= filename then
-			vim.cmd.buffer(vim.fn.bufadd(entry.filename))
+			local target_buf = vim.fn.bufadd(entry.filename)
+			vim.bo[target_buf].buflisted = true
+			vim.cmd.buffer(target_buf)
 		end
 		local target_row = math.min(entry.lnum, vim.api.nvim_buf_line_count(0))
 		vim.api.nvim_win_set_cursor(win, { target_row, entry.col - 1 })
